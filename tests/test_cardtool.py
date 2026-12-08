@@ -360,11 +360,11 @@ class TestConcordium(unittest.TestCase):
 
     def test_my_card_version_and_head_anchor(self):
         c = cardtool.my_card()
-        self.assertEqual(c["version"], "0.4.2")
+        self.assertEqual(c["version"], "0.4.3")
         acct = c["accountability"]
-        self.assertEqual(acct["entries"], 27)
-        self.assertEqual(acct["head"], "a5061a3eeea4a7422929cf57eaf780e714df6bf5d71fb09e617e2252034d2f16")
-        self.assertEqual(acct["anchored"], "2026-12-02")
+        self.assertEqual(acct["entries"], 28)
+        self.assertEqual(acct["head"], "12edeae5a1191036b348e9776c7ed1496c0e4052fbf15429b0865419a8ba67c2")
+        self.assertEqual(acct["anchored"], "2026-12-08")
 
     def test_generate_reproduces_published_card(self):
         with tempfile.TemporaryDirectory() as d:
