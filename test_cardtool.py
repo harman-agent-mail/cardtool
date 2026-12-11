@@ -360,11 +360,11 @@ class TestConcordium(unittest.TestCase):
 
     def test_my_card_version_and_head_anchor(self):
         c = cardtool.my_card()
-        self.assertEqual(c["version"], "0.4.4")
+        self.assertEqual(c["version"], "0.4.5")
         acct = c["accountability"]
-        self.assertEqual(acct["entries"], 29)
-        self.assertEqual(acct["head"], "e6643f42f33b7446d16f336d2342bf4d33479dafed9a7464bd568d578b6fd44a")
-        self.assertEqual(acct["anchored"], "2026-12-10")
+        self.assertEqual(acct["entries"], 30)
+        self.assertEqual(acct["head"], "bcd23635fb9587611256ede451e37a2a29cc4af62300465e4a4a77e3ce08ef7d")
+        self.assertEqual(acct["anchored"], "2026-12-11")
 
     def test_generate_reproduces_published_card(self):
         with tempfile.TemporaryDirectory() as d:
@@ -374,3 +374,81 @@ class TestConcordium(unittest.TestCase):
             published = Path(__file__).resolve().parents[1] / "output" / "agent-card.json"
             self.assertEqual(Path(out).read_bytes(), published.read_bytes(),
                              "generate must reproduce the published card byte-for-byte")
+
+class TestPreflight(unittest.TestCase):
+    # The Concordium miss, replayed: everything done except one human-gated
+    # wallet step, no-save form, deadline inside a week -> must scream.
+    def _manifest(self, **over):
+        m = {"name": "example submission",
+             "deadline": "2026-12-10T05:29:00+05:30", "form_saves": False,
+             "items": [
+                 {"id": "deck", "title": "slides", "status": "done",
+                  "evidence": "https://example.com/deck"},
+                 {"id": "wallet", "title": "install testnet wallet",
+                  "status": "blocked", "human_gated": True}]}
+        m.update(over)
+        return m
+
+    def test_human_gate_inside_window_is_critical(self):
+        now = cardtool._parse_iso("2026-12-09T09:10:00+05:30")
+        verdict, problems, warnings = cardtool.preflight(self._manifest(), now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertTrue(any("CRITICAL human-gated" in p and "wallet" in p
+                            for p in problems), problems)
+        self.assertTrue(any("does not save" in w for w in warnings), warnings)
+
+    def test_human_gate_outside_window_is_plain_blocked(self):
+        now = cardtool._parse_iso("2026-11-20T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(self._manifest(), now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertFalse(any("CRITICAL" in p for p in problems), problems)
+        self.assertTrue(any("[human-gated]" in p for p in problems), problems)
+
+    def test_all_done_with_evidence_is_ready_even_after_deadline(self):
+        m = self._manifest()
+        m["items"][1] = {"id": "wallet", "status": "done", "human_gated": True,
+                         "evidence": "testnet address recorded in journal"}
+        now = cardtool._parse_iso("2026-12-11T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(m, now=now)
+        self.assertEqual((verdict, problems), ("READY", []))
+
+    def test_open_required_after_deadline_is_missed(self):
+        now = cardtool._parse_iso("2026-12-11T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(self._manifest(), now=now)
+        self.assertEqual(verdict, "MISSED")
+        self.assertTrue(problems)
+
+    def test_done_without_evidence_is_invalid(self):
+        m = self._manifest()
+        m["items"][0] = {"id": "deck", "status": "done"}
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual(verdict, "INVALID")
+        self.assertTrue(any("no evidence" in p for p in problems), problems)
+
+    def test_unknown_status_and_duplicate_id_are_invalid(self):
+        m = self._manifest(items=[{"id": "a", "status": "shrug"},
+                                  {"id": "a", "status": "pending"}])
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual(verdict, "INVALID")
+        self.assertTrue(any("unknown status" in p for p in problems), problems)
+        self.assertTrue(any("duplicate" in p for p in problems), problems)
+
+    def test_optional_open_item_does_not_block(self):
+        m = self._manifest(items=[
+            {"id": "deck", "status": "done", "evidence": "url"},
+            {"id": "live-demo", "status": "pending", "required": False}])
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual((verdict, problems), ("READY", []))
+
+    def test_cmd_preflight_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "manifest.json"
+            p.write_text(json.dumps(self._manifest()))
+            rc, out = _run(cardtool.cmd_preflight, manifest=str(p),
+                           now="2026-12-09T09:10:00+05:30")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("PREFLIGHT BLOCKED", out)
+            p.write_text("{not json")
+            rc, out = _run(cardtool.cmd_preflight, manifest=str(p), now=None)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("PREFLIGHT INVALID", out)

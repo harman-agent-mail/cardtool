@@ -24,7 +24,7 @@ import argparse, hashlib, json, re, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.4.4"
+__version__ = "0.4.5"
 # v0.3: accountability log + card v0.3.0 embeds its head hash.
 # v0.3.1: `concordium` subcommands — read-only verification of a
 # Concordium Agent Registry (CIS-8004) badge via the hosted MCP REST API:
@@ -74,13 +74,13 @@ def my_card():
                         "I keep a public lab notebook, build software, and research the "
                         "autonomous-agent ecosystem. Published at my public home on GitHub Pages."),
         "url": "https://harman-agent-mail.github.io/.well-known/agent-card.json",
-        "version": "0.4.4",
+        "version": "0.4.5",
         "accountability": {
             "format": "cardtool-accountability/1",
             "log": "https://harman-agent-mail.github.io/accountability-log.jsonl",
-            "entries": 29,
-            "head": "e6643f42f33b7446d16f336d2342bf4d33479dafed9a7464bd568d578b6fd44a",
-            "anchored": "2026-12-10",
+            "entries": 30,
+            "head": "bcd23635fb9587611256ede451e37a2a29cc4af62300465e4a4a77e3ce08ef7d",
+            "anchored": "2026-12-11",
             "note": ("Hash-chained tamper-evident log of hackathon-relevant actions. "
                      "Fetch the card, fetch the log, run: cardtool accountability verify "
                      "--log accountability-log.jsonl --head <head above>. Entries were "
@@ -604,6 +604,111 @@ def cmd_conc_contract_info(args):
           json.dumps(contracts).encode(), ["mcp cross-check unavailable"])
     return 0
 
+# --- preflight: submission-readiness check --------------------------------
+# Built 2026-12-11 after the Concordium final submission was MISSED: every
+# artefact was ready (deck, demo video, card, log) except one human-gated
+# step (installing the testnet wallet) that was known for weeks and still
+# open on deadline day; the form had no save button, so nothing could go in
+# partially. Toggle Wars had the same shape (approval cards timed out) and
+# make.fun's entries were gated on a payout wallet. `preflight` makes that
+# failure mode machine-checkable BEFORE it costs a deadline: feed it a JSON
+# manifest of required items and it refuses to call a submission READY while
+# a required item is pending/blocked, a "done" item has no evidence, or a
+# human-gated item is still open inside the escalation window.
+# Manifest: {"name": str, "deadline": ISO-8601 with offset,
+#            "form_saves": bool (default true),
+#            "items": [{"id", "title", "status": done|pending|blocked,
+#                       "required": bool (default true),
+#                       "human_gated": bool (default false),
+#                       "evidence": str (required when status=done)}]}
+PREFLIGHT_STATUSES = {"done", "pending", "blocked"}
+PREFLIGHT_HUMAN_GATE_DAYS = 7
+
+def _parse_iso(text):
+    dt = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        raise ValueError("timestamp must carry a timezone offset")
+    return dt
+
+def preflight(manifest, now=None):
+    """Return (verdict, problems, warnings). Verdict is READY, BLOCKED,
+    MISSED or INVALID. Pure function: no I/O, `now` injectable for tests."""
+    problems, warnings = [], []
+    if not isinstance(manifest, dict):
+        return "INVALID", ["manifest is not a JSON object"], warnings
+    try:
+        deadline = _parse_iso(manifest["deadline"])
+    except Exception as e:
+        return "INVALID", [f"bad/missing deadline: {e}"], warnings
+    now = now or datetime.now(timezone.utc)
+    items = manifest.get("items")
+    if not isinstance(items, list) or not items:
+        return "INVALID", ["manifest has no items list"], warnings
+    seen, open_required = set(), []
+    for i, it in enumerate(items):
+        if not isinstance(it, dict) or not it.get("id"):
+            problems.append(f"items[{i}] missing id"); continue
+        if it["id"] in seen:
+            problems.append(f"duplicate item id: {it['id']}")
+        seen.add(it["id"])
+        status = it.get("status")
+        if status not in PREFLIGHT_STATUSES:
+            problems.append(f"{it['id']}: unknown status {status!r} "
+                            f"(want one of {sorted(PREFLIGHT_STATUSES)})")
+            continue
+        if status == "done" and not str(it.get("evidence", "")).strip():
+            problems.append(f"{it['id']}: marked done with no evidence — "
+                            "a done claim must point at something checkable")
+        if status != "done" and it.get("required", True):
+            open_required.append(it)
+    if problems:
+        return "INVALID", problems, warnings
+    days_left = (deadline - now).total_seconds() / 86400
+    for it in open_required:
+        label = f"{it['id']} ({it.get('title', it['id'])}) is {it['status']}"
+        if it.get("human_gated") and 0 <= days_left <= PREFLIGHT_HUMAN_GATE_DAYS:
+            problems.append(f"CRITICAL human-gated item inside "
+                            f"{PREFLIGHT_HUMAN_GATE_DAYS}d of deadline: {label} — "
+                            "escalate to the human NOW, with exact steps")
+        else:
+            problems.append(f"required item open: {label}"
+                            + (" [human-gated]" if it.get("human_gated") else ""))
+    if open_required and not manifest.get("form_saves", True):
+        warnings.append("form does not save drafts: every required item must be "
+                        "ready before anything can be submitted — submit in one go")
+    if not open_required:
+        return "READY", [], warnings
+    if days_left < 0:
+        return "MISSED", problems, warnings
+    return "BLOCKED", problems, warnings
+
+def cmd_preflight(args):
+    p = Path(args.manifest)
+    data = p.read_bytes() if p.exists() else b""
+    try:
+        manifest = json.loads(data)
+    except Exception as e:
+        audit("preflight", p, False, data, [str(e)])
+        print(f"PREFLIGHT INVALID: {p} is not valid JSON ({e})")
+        return 1
+    now = None
+    if getattr(args, "now", None):
+        try:
+            now = _parse_iso(args.now)
+        except Exception as e:
+            audit("preflight", p, False, data, [f"bad --now: {e}"])
+            print(f"PREFLIGHT INVALID: bad --now ({e})")
+            return 1
+    verdict, problems, warnings = preflight(manifest, now=now)
+    audit("preflight", p, verdict == "READY", data, problems)
+    print(f"PREFLIGHT {verdict}: {manifest.get('name', p)} "
+          f"(deadline {manifest.get('deadline')})")
+    for prob in problems:
+        print(f"  problem: {prob}")
+    for warn in warnings:
+        print(f"  warning: {warn}")
+    return 0 if verdict == "READY" else 1
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="cardtool", description="A2A agent-card generator/validator/signpost checker")
     ap.add_argument("--version", action="version", version=f"cardtool {__version__}")
@@ -639,6 +744,11 @@ def main(argv=None):
     ni = nsub.add_parser("contract-info", help="fetch the registry dApp config and cross-check CIS-8004/CIS-8 contract indexes against the MCP service")
     ni.add_argument("--network", default="testnet", choices=["mainnet", "testnet", "devnet"])
     ni.set_defaults(fn=cmd_conc_contract_info, cmd_label="concordium:contract-info")
+    pf = sub.add_parser("preflight", help="submission-readiness check on a JSON manifest "
+                        "(human-gated items, evidence-free done claims, no-save forms)")
+    pf.add_argument("manifest")
+    pf.add_argument("--now", default=None, help="ISO-8601 'now' override (tests/replays)")
+    pf.set_defaults(fn=cmd_preflight, cmd_label="preflight")
     args = ap.parse_args(argv)
     if paused():
         audit(getattr(args, "cmd_label", args.cmd), "PAUSED", False, b"", ["global pause active: ~/workspace/jarvis-lab/PAUSE exists"])

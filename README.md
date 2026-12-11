@@ -12,6 +12,12 @@ python3 cardtool.py check-url <https://host>                # walks /.well-known
                                                             # v0.2: 401/403 -> one browser-UA retry ->
                                                             # SIGNPOST GATED (valid card, refuses plain clients)
 python3 cardtool.py accountability init/add/verify/export  # hash-chained action log
+python3 cardtool.py preflight <manifest.json> [--now ISO]  # submission-readiness check:
+                                                            # refuses READY while a required item is
+                                                            # open, a done item lacks evidence, or a
+                                                            # human-gated item is open within 7d of
+                                                            # the deadline (v0.4.5, built after the
+                                                            # missed Concordium submission)
 python3 cardtool.py concordium check-badge <badge>         # verify a CIS-8004 badge (read-only, hosted MCP REST)
 python3 cardtool.py concordium verify-card <badge>         # live card SHA-256 vs on-chain metadata_hash
 python3 cardtool.py concordium badge-json <badge>          # badge block to paste into a card
