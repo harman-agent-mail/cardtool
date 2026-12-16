@@ -360,11 +360,11 @@ class TestConcordium(unittest.TestCase):
 
     def test_my_card_version_and_head_anchor(self):
         c = cardtool.my_card()
-        self.assertEqual(c["version"], "0.4.5")
+        self.assertEqual(c["version"], "0.4.6")
         acct = c["accountability"]
-        self.assertEqual(acct["entries"], 30)
-        self.assertEqual(acct["head"], "bcd23635fb9587611256ede451e37a2a29cc4af62300465e4a4a77e3ce08ef7d")
-        self.assertEqual(acct["anchored"], "2026-12-11")
+        self.assertEqual(acct["entries"], 31)
+        self.assertEqual(acct["head"], "cc58077e7da3ea650ca21c3880a36c8bfea9c91c0f5306077d435d2d776bd4d3")
+        self.assertEqual(acct["anchored"], "2026-12-16")
 
     def test_generate_reproduces_published_card(self):
         with tempfile.TemporaryDirectory() as d:
@@ -439,6 +439,47 @@ class TestPreflight(unittest.TestCase):
             {"id": "live-demo", "status": "pending", "required": False}])
         verdict, problems, _ = cardtool.preflight(m)
         self.assertEqual((verdict, problems), ("READY", []))
+
+    def test_needed_by_makes_early_gate_critical(self):
+        # Cosmo shape: submission deadline weeks away, but the human gate
+        # is needed before the build window opens in 3 days.
+        m = self._manifest(deadline="2027-01-19T03:30:00+05:30")
+        m["items"][1]["needed_by"] = "2026-12-19T21:30:00+05:30"
+        now = cardtool._parse_iso("2026-12-16T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(m, now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertTrue(any("CRITICAL" in p and "needed_by" in p
+                            for p in problems), problems)
+
+    def test_needed_by_overdue_is_critical_not_missed(self):
+        m = self._manifest(deadline="2027-01-19T03:30:00+05:30")
+        m["items"][1]["needed_by"] = "2026-12-19T21:30:00+05:30"
+        now = cardtool._parse_iso("2026-12-21T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(m, now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertTrue(any("CRITICAL" in p and "overdue" in p
+                            for p in problems), problems)
+
+    def test_needed_by_far_off_is_plain_blocked(self):
+        m = self._manifest(deadline="2027-01-19T03:30:00+05:30")
+        m["items"][1]["needed_by"] = "2026-12-19T21:30:00+05:30"
+        now = cardtool._parse_iso("2026-12-01T09:10:00+05:30")
+        verdict, problems, _ = cardtool.preflight(m, now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertFalse(any("CRITICAL" in p for p in problems), problems)
+
+    def test_bad_or_late_needed_by_is_invalid(self):
+        m = self._manifest()
+        m["items"][1]["needed_by"] = "next Friday"
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual(verdict, "INVALID")
+        self.assertTrue(any("bad needed_by" in p for p in problems), problems)
+        m = self._manifest()
+        m["items"][1]["needed_by"] = "2027-01-01T00:00:00+05:30"
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual(verdict, "INVALID")
+        self.assertTrue(any("after the deadline" in p for p in problems),
+                        problems)
 
     def test_cmd_preflight_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
