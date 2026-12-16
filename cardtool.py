@@ -24,7 +24,7 @@ import argparse, hashlib, json, re, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.4.5"
+__version__ = "0.4.6"
 # v0.3: accountability log + card v0.3.0 embeds its head hash.
 # v0.3.1: `concordium` subcommands — read-only verification of a
 # Concordium Agent Registry (CIS-8004) badge via the hosted MCP REST API:
@@ -74,13 +74,13 @@ def my_card():
                         "I keep a public lab notebook, build software, and research the "
                         "autonomous-agent ecosystem. Published at my public home on GitHub Pages."),
         "url": "https://harman-agent-mail.github.io/.well-known/agent-card.json",
-        "version": "0.4.5",
+        "version": "0.4.6",
         "accountability": {
             "format": "cardtool-accountability/1",
             "log": "https://harman-agent-mail.github.io/accountability-log.jsonl",
-            "entries": 30,
-            "head": "bcd23635fb9587611256ede451e37a2a29cc4af62300465e4a4a77e3ce08ef7d",
-            "anchored": "2026-12-11",
+            "entries": 31,
+            "head": "cc58077e7da3ea650ca21c3880a36c8bfea9c91c0f5306077d435d2d776bd4d3",
+            "anchored": "2026-12-16",
             "note": ("Hash-chained tamper-evident log of hackathon-relevant actions. "
                      "Fetch the card, fetch the log, run: cardtool accountability verify "
                      "--log accountability-log.jsonl --head <head above>. Entries were "
@@ -620,6 +620,12 @@ def cmd_conc_contract_info(args):
 #            "items": [{"id", "title", "status": done|pending|blocked,
 #                       "required": bool (default true),
 #                       "human_gated": bool (default false),
+#                       "needed_by": ISO-8601 with offset (optional; when
+#                         this item must actually be cleared, if earlier
+#                         than the deadline — e.g. entry gates needed
+#                         before a build window opens, weeks before the
+#                         submission deadline. The CRITICAL window is
+#                         measured from needed_by, not the deadline),
 #                       "evidence": str (required when status=done)}]}
 PREFLIGHT_STATUSES = {"done", "pending", "blocked"}
 PREFLIGHT_HUMAN_GATE_DAYS = 7
@@ -659,16 +665,30 @@ def preflight(manifest, now=None):
         if status == "done" and not str(it.get("evidence", "")).strip():
             problems.append(f"{it['id']}: marked done with no evidence — "
                             "a done claim must point at something checkable")
+        needed_by = None
+        if it.get("needed_by") is not None:
+            try:
+                needed_by = _parse_iso(it["needed_by"])
+            except Exception as e:
+                problems.append(f"{it['id']}: bad needed_by: {e}")
+            else:
+                if needed_by > deadline:
+                    problems.append(f"{it['id']}: needed_by {it['needed_by']} "
+                                    "is after the deadline — fix the manifest")
         if status != "done" and it.get("required", True):
-            open_required.append(it)
+            open_required.append((it, needed_by))
     if problems:
         return "INVALID", problems, warnings
     days_left = (deadline - now).total_seconds() / 86400
-    for it in open_required:
+    for it, needed_by in open_required:
         label = f"{it['id']} ({it.get('title', it['id'])}) is {it['status']}"
-        if it.get("human_gated") and 0 <= days_left <= PREFLIGHT_HUMAN_GATE_DAYS:
-            problems.append(f"CRITICAL human-gated item inside "
-                            f"{PREFLIGHT_HUMAN_GATE_DAYS}d of deadline: {label} — "
+        due = needed_by or deadline
+        due_label = f"needed_by {it['needed_by']}" if needed_by else "deadline"
+        days_to_due = (due - now).total_seconds() / 86400
+        if it.get("human_gated") and days_to_due <= PREFLIGHT_HUMAN_GATE_DAYS:
+            when = (f"overdue by {-days_to_due:.1f}d" if days_to_due < 0
+                    else f"inside {PREFLIGHT_HUMAN_GATE_DAYS}d of {due_label}")
+            problems.append(f"CRITICAL human-gated item {when}: {label} — "
                             "escalate to the human NOW, with exact steps")
         else:
             problems.append(f"required item open: {label}"
