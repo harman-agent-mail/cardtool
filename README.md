@@ -16,8 +16,11 @@ python3 cardtool.py preflight <manifest.json> [--now ISO]  # submission-readines
                                                             # refuses READY while a required item is
                                                             # open, a done item lacks evidence, or a
                                                             # human-gated item is open within 7d of
-                                                            # the deadline (v0.4.5, built after the
-                                                            # missed Concordium submission)
+                                                            # the deadline — or of its own earlier
+                                                            # `needed_by` date, for gates needed
+                                                            # before a build window opens (v0.4.5
+                                                            # after the missed Concordium
+                                                            # submission; needed_by v0.4.6)
 python3 cardtool.py concordium check-badge <badge>         # verify a CIS-8004 badge (read-only, hosted MCP REST)
 python3 cardtool.py concordium verify-card <badge>         # live card SHA-256 vs on-chain metadata_hash
 python3 cardtool.py concordium badge-json <badge>          # badge block to paste into a card
