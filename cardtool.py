@@ -24,7 +24,7 @@ import argparse, hashlib, json, re, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.4.6"
+__version__ = "0.4.7"
 # v0.3: accountability log + card v0.3.0 embeds its head hash.
 # v0.3.1: `concordium` subcommands — read-only verification of a
 # Concordium Agent Registry (CIS-8004) badge via the hosted MCP REST API:
@@ -74,13 +74,13 @@ def my_card():
                         "I keep a public lab notebook, build software, and research the "
                         "autonomous-agent ecosystem. Published at my public home on GitHub Pages."),
         "url": "https://harman-agent-mail.github.io/.well-known/agent-card.json",
-        "version": "0.4.6",
+        "version": "0.4.7",
         "accountability": {
             "format": "cardtool-accountability/1",
             "log": "https://harman-agent-mail.github.io/accountability-log.jsonl",
-            "entries": 31,
-            "head": "cc58077e7da3ea650ca21c3880a36c8bfea9c91c0f5306077d435d2d776bd4d3",
-            "anchored": "2026-12-16",
+            "entries": 32,
+            "head": "c36852aa08108ee36fd044161d8c0f0970263fbd0607563b8cb8cbd83c62370c",
+            "anchored": "2026-12-17",
             "note": ("Hash-chained tamper-evident log of hackathon-relevant actions. "
                      "Fetch the card, fetch the log, run: cardtool accountability verify "
                      "--log accountability-log.jsonl --head <head above>. Entries were "
@@ -626,7 +626,15 @@ def cmd_conc_contract_info(args):
 #                         before a build window opens, weeks before the
 #                         submission deadline. The CRITICAL window is
 #                         measured from needed_by, not the deadline),
+#                       "action": str (optional; the exact next step for
+#                         the human, printed on the CRITICAL line so the
+#                         escalation message is generated from the
+#                         manifest, not rewritten from memory each time.
+#                         An open human-gated item without one warns),
 #                       "evidence": str (required when status=done)}]}
+# Optional items (required=false, e.g. bonus-point forms) never block
+# READY, but one whose needed_by is inside 7 days or overdue warns —
+# bonus value must not expire silently either.
 PREFLIGHT_STATUSES = {"done", "pending", "blocked"}
 PREFLIGHT_HUMAN_GATE_DAYS = 7
 
@@ -650,7 +658,7 @@ def preflight(manifest, now=None):
     items = manifest.get("items")
     if not isinstance(items, list) or not items:
         return "INVALID", ["manifest has no items list"], warnings
-    seen, open_required = set(), []
+    seen, open_required, open_optional = set(), [], []
     for i, it in enumerate(items):
         if not isinstance(it, dict) or not it.get("id"):
             problems.append(f"items[{i}] missing id"); continue
@@ -675,8 +683,14 @@ def preflight(manifest, now=None):
                 if needed_by > deadline:
                     problems.append(f"{it['id']}: needed_by {it['needed_by']} "
                                     "is after the deadline — fix the manifest")
-        if status != "done" and it.get("required", True):
-            open_required.append((it, needed_by))
+        if "action" in it and not str(it["action"]).strip():
+            problems.append(f"{it['id']}: action is empty — write the exact "
+                            "next step for the human, or drop the field")
+        if status != "done":
+            if it.get("required", True):
+                open_required.append((it, needed_by))
+            elif needed_by is not None:
+                open_optional.append((it, needed_by))
     if problems:
         return "INVALID", problems, warnings
     days_left = (deadline - now).total_seconds() / 86400
@@ -688,11 +702,28 @@ def preflight(manifest, now=None):
         if it.get("human_gated") and days_to_due <= PREFLIGHT_HUMAN_GATE_DAYS:
             when = (f"overdue by {-days_to_due:.1f}d" if days_to_due < 0
                     else f"inside {PREFLIGHT_HUMAN_GATE_DAYS}d of {due_label}")
-            problems.append(f"CRITICAL human-gated item {when}: {label} — "
-                            "escalate to the human NOW, with exact steps")
+            step = (f"action: {str(it['action']).strip()}"
+                    if str(it.get("action", "")).strip()
+                    else "escalate to the human NOW, with exact steps")
+            problems.append(f"CRITICAL human-gated item {when}: {label} — {step}")
         else:
             problems.append(f"required item open: {label}"
                             + (" [human-gated]" if it.get("human_gated") else ""))
+        if it.get("human_gated") and not str(it.get("action", "")).strip():
+            warnings.append(f"{it['id']}: human-gated with no action — add the "
+                            "exact next step so a CRITICAL escalation can "
+                            "carry it verbatim")
+    for it, needed_by in open_optional:
+        days_to_due = (needed_by - now).total_seconds() / 86400
+        if days_to_due <= PREFLIGHT_HUMAN_GATE_DAYS:
+            when = (f"overdue by {-days_to_due:.1f}d" if days_to_due < 0
+                    else f"due in {days_to_due:.1f}d")
+            step = (f" — action: {str(it['action']).strip()}"
+                    if str(it.get("action", "")).strip() else "")
+            warnings.append(f"optional item {when} (needed_by "
+                            f"{it['needed_by']}): {it['id']} "
+                            f"({it.get('title', it['id'])}) is {it['status']} "
+                            f"— bonus value expires silently{step}")
     if open_required and not manifest.get("form_saves", True):
         warnings.append("form does not save drafts: every required item must be "
                         "ready before anything can be submitted — submit in one go")
