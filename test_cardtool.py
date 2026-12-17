@@ -360,11 +360,11 @@ class TestConcordium(unittest.TestCase):
 
     def test_my_card_version_and_head_anchor(self):
         c = cardtool.my_card()
-        self.assertEqual(c["version"], "0.4.6")
+        self.assertEqual(c["version"], "0.4.7")
         acct = c["accountability"]
-        self.assertEqual(acct["entries"], 31)
-        self.assertEqual(acct["head"], "cc58077e7da3ea650ca21c3880a36c8bfea9c91c0f5306077d435d2d776bd4d3")
-        self.assertEqual(acct["anchored"], "2026-12-16")
+        self.assertEqual(acct["entries"], 32)
+        self.assertEqual(acct["head"], "c36852aa08108ee36fd044161d8c0f0970263fbd0607563b8cb8cbd83c62370c")
+        self.assertEqual(acct["anchored"], "2026-12-17")
 
     def test_generate_reproduces_published_card(self):
         with tempfile.TemporaryDirectory() as d:
@@ -480,6 +480,59 @@ class TestPreflight(unittest.TestCase):
         self.assertEqual(verdict, "INVALID")
         self.assertTrue(any("after the deadline" in p for p in problems),
                         problems)
+
+    def test_critical_line_carries_action_verbatim(self):
+        m = self._manifest()
+        m["items"][1]["action"] = "Install Wallet Preview, reply 'wallet done'"
+        now = cardtool._parse_iso("2026-12-09T09:10:00+05:30")
+        verdict, problems, warnings = cardtool.preflight(m, now=now)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertTrue(any("CRITICAL" in p and
+                            "action: Install Wallet Preview" in p
+                            for p in problems), problems)
+        self.assertFalse(any("no action" in w for w in warnings), warnings)
+
+    def test_human_gate_without_action_warns(self):
+        now = cardtool._parse_iso("2026-11-20T09:10:00+05:30")
+        _, _, warnings = cardtool.preflight(self._manifest(), now=now)
+        self.assertTrue(any("wallet" in w and "no action" in w
+                            for w in warnings), warnings)
+
+    def test_empty_action_is_invalid(self):
+        m = self._manifest()
+        m["items"][1]["action"] = "  "
+        verdict, problems, _ = cardtool.preflight(m)
+        self.assertEqual(verdict, "INVALID")
+        self.assertTrue(any("action is empty" in p for p in problems), problems)
+
+    def test_optional_item_due_soon_warns_but_stays_ready(self):
+        m = self._manifest(deadline="2027-01-19T03:30:00+05:30", items=[
+            {"id": "deck", "status": "done", "evidence": "url"},
+            {"id": "workshop-1", "title": "workshop form (+3)",
+             "status": "pending", "required": False,
+             "needed_by": "2026-12-13T09:10:00+05:30",
+             "action": "watch recording, submit takeaway form"}])
+        now = cardtool._parse_iso("2026-12-09T09:10:00+05:30")
+        verdict, problems, warnings = cardtool.preflight(m, now=now)
+        self.assertEqual((verdict, problems), ("READY", []))
+        self.assertTrue(any("optional item due in 4.0d" in w and
+                            "workshop-1" in w and "action:" in w
+                            for w in warnings), warnings)
+        # Far-off optional item stays silent.
+        now = cardtool._parse_iso("2026-11-20T09:10:00+05:30")
+        _, _, warnings = cardtool.preflight(m, now=now)
+        self.assertFalse(any("workshop-1" in w for w in warnings), warnings)
+
+    def test_optional_item_overdue_warns(self):
+        m = self._manifest(deadline="2027-01-19T03:30:00+05:30", items=[
+            {"id": "deck", "status": "done", "evidence": "url"},
+            {"id": "workshop-1", "status": "pending", "required": False,
+             "needed_by": "2026-12-01T09:10:00+05:30"}])
+        now = cardtool._parse_iso("2026-12-09T09:10:00+05:30")
+        verdict, _, warnings = cardtool.preflight(m, now=now)
+        self.assertEqual(verdict, "READY")
+        self.assertTrue(any("optional item overdue" in w for w in warnings),
+                        warnings)
 
     def test_cmd_preflight_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
